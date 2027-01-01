@@ -1351,6 +1351,109 @@ def test_portraits_and_esc():
     check(not server.errors() and not client.errors(), f"errors: {server.errors()} {client.errors()}")
 
 
+def test_pictures_load_gently():
+    """With Vulkan, adding the pictures while the window was being set up could end the game with
+    "unrecoverable Vulkan error" (Nexus, Nov and Dec 2026); without pictures the window was fine.
+    So the window opens without them; then they are loaded one at a time, drawn only later, and
+    never let go while the window exists."""
+    def log(client, event):
+        entries = client.mock.TextureLog
+        return [(str(entries[i].name), int(entries[i].at)) for i in range(1, len(entries) + 1)
+                if str(entries[i].event) == event]
+
+    def pic(client, name, mood):
+        return str(client.eval(f"return CR.Theme.Portraits.{name}.{mood}"))
+
+    def check_gentle(client, where):
+        loads, draws = log(client, "load"), log(client, "draw")
+        times = [at for _, at in loads]
+        loaded_at = dict(loads)
+        check(len(loads) > 0, f"{where}: the pictures should load")
+        check(min(times) > max(at for _, at in log(client, "font")), f"{where}: no picture in the frame that loads the fonts")
+        check(len(set(times)) == len(times), f"{where}: one picture at a time, got loads at {times}")
+        early = [name for name, at in draws if at <= loaded_at[name]]
+        check(not early, f"{where}: drawn in the frame that loads them: {early}")
+        check(not log(client, "unload"), f"{where}: loaded pictures must be kept, unloaded: {log(client, 'unload')}")
+        check(len(loaded_at) == len(loads), f"{where}: every picture is loaded once")
+        return [name for name, _ in loads]
+
+    world, sim, server, client = make()
+    world.set_flag("GLO_Origin_PartOfTheTeam_Shadowheart")
+    world.set_flag("GLO_Origin_PartOfTheTeam_Gale")
+    world.dead.add(UUID["Astarion"])
+    world.approval[UUID["Shadowheart"]] = 50
+    fire_running(client, sim)
+    client.eval('CR.Settings.Set("lastCompanion", "Karlach") CR.UI.SetOpen(true)')
+
+    # the frame that opens the window: fonts, no pictures, and room kept for them
+    check(len(log(client, "font")) > 0 and not log(client, "load"), "the window should open without pictures")
+    room = client.eval("""
+        local function size(p)
+            local d = p.cell.Children and p.cell.Children[1] or rawget(p.cell, "__children")[1]
+            return d and string.format("%dx%d", d.Width, d.Height) or "nothing"
+        end
+        return size(CR.UI.sidebar.Gale.img) .. " " .. size(CR.UI.page.portrait)
+    """)
+    check(room == "46x46 84x84", f"empty space should keep the place of the pictures (got {room})")
+
+    sim.run()
+    order = check_gentle(client, "first open")
+    check(order[0] == pic(client, "Karlach", "neutral"), "the open page's picture comes first")
+    check(pic(client, "Shadowheart", "neutral") not in order and pic(client, "Astarion", "neutral") not in order,
+          "only the pictures that are shown are loaded, not a neutral one for everybody first")
+    check(len(order) == 10, f"ten companions, ten pictures (got {len(order)})")
+    shown = client.eval("""
+        for _, comp in ipairs(CR.Guides.Companions) do
+            local p = CR.UI.sidebar[comp.id].img
+            if not p.img or p.shown ~= p.picture then return comp.id end
+        end
+        return CR.UI.page.portrait.img and "all" or "page"
+    """)
+    check(shown == "all", f"every picture should be there in the end (missing: {shown})")
+
+    # another page shows its picture at once: it is already loaded
+    for name in UUID:
+        client.eval(f'CR.UI.Select("{name}")')
+        check(client.eval("return CR.UI.page.portrait.img ~= nil") is True, f"{name}'s page should show the picture at once")
+
+    # moods change, pictures go off and on, the window closes and opens: nothing is let go or loaded twice
+    sh = UUID["Shadowheart"]
+    for approval in (0, 50, -30, 0):
+        world.approval[sh] = approval
+        server.eval("CR.Server.MarkDirty()")
+        sim.run(max_ms=1000)
+    client.eval('CR.Settings.Set("portraits", false)')
+    sim.run(max_ms=1000)
+    client.eval('CR.Settings.Set("portraits", true)')
+    check(client.eval("return CR.UI.sidebar.Gale.img.img ~= nil") is True, "switched back on, loaded pictures are there at once")
+    sim.run(max_ms=1000)
+    client.eval("CR.UI.SetOpen(false)")
+    sim.run(max_ms=1000)
+    client.eval("CR.UI.SetOpen(true)")
+    sim.run()
+    names = check_gentle(client, "after using the window")
+    check(pic(client, "Shadowheart", "neutral") in names and pic(client, "Shadowheart", "low") in names,
+          "a new mood loads its picture")
+    check(not server.errors() and not client.errors(), f"errors: {server.errors()} {client.errors()}")
+
+    # switched on later, in an open window: the same care
+    world, sim, server, client = make()
+    fire_running(client, sim)
+    client.eval('CR.Settings.Set("portraits", false) CR.UI.SetOpen(true)')
+    sim.run()
+    check(not log(client, "load"), "with portraits off no picture is loaded")
+    client.eval('CR.Settings.Set("portraits", true)')
+    check(not log(client, "load"), "switching them on loads nothing in the same frame")
+    # switched off again before they came: nothing is loaded for pictures nobody sees
+    client.eval('CR.Settings.Set("portraits", false)')
+    sim.run()
+    check(not log(client, "load"), "switched off again in time: still nothing loaded")
+    client.eval('CR.Settings.Set("portraits", true)')
+    sim.run()
+    check_gentle(client, "switched on later")
+    check(not server.errors() and not client.errors(), f"errors: {server.errors()} {client.errors()}")
+
+
 def test_report_file_and_replay():
     """The report file contains enough to rebuild the same statuses in a fresh world."""
     world, sim, server, client = make()
@@ -2119,6 +2222,7 @@ TESTS = [
     test_notices_wait_for_conversations,
     test_plain_words_and_optional_label,
     test_portraits_and_esc,
+    test_pictures_load_gently,
     test_report_file_and_replay,
     test_report_fixtures,
     test_act2_point_of_no_return,

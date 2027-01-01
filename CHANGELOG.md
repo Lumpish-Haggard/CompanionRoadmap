@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 Nothing yet.
 
+## [1.2.2] - 2027-01-01
+
+A change to how the companion portraits load, meant to stop a crash on Vulkan.
+
+### Fixed
+- **Vulkan: the game could close with an "unrecoverable Vulkan error" when the roadmap opened** (reported on Nexus; with companion portraits switched off it opened fine). The roadmap used to load its fonts and all of its pictures in the same instant, and then swapped some of the pictures again right away. Now the window opens first and the pictures follow one by one, within a second or two. Once loaded they stay loaded, so a companion's page shows its picture at once. This should stop the crash, but it is not confirmed yet on a PC that had it. If it still happens, switch off *Companion portraits*.
+
+### Changed
+- The MCM description of *Companion portraits* says to switch them off if the game crashes when the roadmap opens.
+
 ## [1.2.1] - 2026-11-26
 
 A fix for the roadmap window acting on its own.
@@ -159,7 +169,8 @@ First public release. A full rebuild of an earlier prototype that could not run 
   - Wyll's romance only starts at the Tiefling party and needs Duke Ravengard alive; rescuing Mizora is what keeps Wyll himself alive.
   - Gale leaves only if you refuse the first magic item.
 
-[Unreleased]: ../../compare/v1.2.1...HEAD
+[Unreleased]: ../../compare/v1.2.2...HEAD
+[1.2.2]: ../../releases/tag/v1.2.2
 [1.2.1]: ../../releases/tag/v1.2.1
 [1.2.0]: ../../releases/tag/v1.2.0
 [1.1.0]: ../../releases/tag/v1.1.0

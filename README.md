@@ -194,6 +194,12 @@ Fixed in 1.2.1: update the mod. Script Extender windows can be driven by the key
 </details>
 
 <details>
+<summary>The game closes with a Vulkan error when the roadmap opens</summary>
+
+Update the mod: since 1.2.2 the window opens first and its pictures load one by one, to avoid this. If it still happens, switch off *Companion portraits* on the mod's MCM page. Without MCM, close the game and set `"portraits": false` in `%LOCALAPPDATA%\Larian Studios\Baldur's Gate 3\Script Extender\CompanionRoadmap\settings.json`; if the file is not there, create it with `{ "portraits": false }` in it. Playing with DirectX 11 avoids it too. A [bug report](../../issues/new/choose) with your graphics card and driver version is welcome.
+</details>
+
+<details>
 <summary>The guide says something wrong</summary>
 
 Please use the [guide correction form](../../issues/new/choose) and mention your source (bg3.wiki page, or what you saw in game).

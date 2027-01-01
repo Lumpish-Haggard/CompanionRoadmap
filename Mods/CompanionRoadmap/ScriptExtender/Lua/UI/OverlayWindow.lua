@@ -54,6 +54,9 @@ local SIDEBAR_WIDTH_PORTRAITS = 350
 local STATUS_WIDTH = 140
 local PORTRAIT_SIDE = 46
 local PORTRAIT_PAGE = 84
+-- Loading pictures (see "Portraits"): the wait before the first one, and between two.
+local PICTURE_WAIT_MS = 300
+local PICTURE_STEP_MS = 100
 -- Nudges small text down so it shares a baseline with body text next to it.
 local BASELINE_NUDGE = { 0, 3 }
 
@@ -544,33 +547,91 @@ function UI.RefreshHotkeyText()
 end
 
 -- -----------------------------------------------------------------------------
--- Window
+-- Portraits
+-- The extender uploads a picture to the graphics card the moment it is added, and
+-- unloads it a few frames after its last use is removed. The window used to add all
+-- its pictures in the same frame that makes the extender rebuild its font texture
+-- (T.LoadFonts), and to drop some of them again at once when a mood was not neutral.
+-- With Vulkan that could end the game with an "unrecoverable Vulkan error" (reported
+-- on Nexus; the window was fine without pictures). So the window opens without them,
+-- and they follow one at a time: each is loaded out of sight, drawn a few frames
+-- later, and kept for as long as the window exists.
 -- -----------------------------------------------------------------------------
+local pictures = {
+    ready = {},          -- picture -> true: loaded, may be drawn
+    loading = nil,       -- the picture the last step loaded
+    waiting = false,     -- a next step is scheduled
+}
 
---- Shows the picture that fits the companion's mood (T.Mood): dead, in love, pleased,
---- annoyed or neutral. The extender cannot re-point an existing image, so the
---- picture is rebuilt when it changes. `p.cell` holds nothing but the picture.
+--- Every portrait in the window: the open page's first, then the list from the top.
+local function allPortraits()
+    local list = { UI.page and UI.page.portrait }
+    for _, comp in ipairs(Guides.Companions) do
+        local entry = UI.sidebar[comp.id]
+        if entry and entry.img then table.insert(list, entry.img) end
+    end
+    return list
+end
+
+--- Draws the picture a portrait should show, once it is loaded. The extender cannot
+--- re-point an existing image, so a new one takes its place; `p.cell` holds nothing else.
+local function drawPortrait(p)
+    if p.picture ~= p.shown and pictures.ready[p.picture] then
+        pcall(function() p.cell:RemoveAllChildren() end)
+        p.img = T.Image(p.cell, p.picture, p.size)
+        p.shown = p.picture
+    end
+    T.SetProp(p.img, "Tint", p.faded and T.PortraitTint.lost or T.PortraitTint.normal)
+end
+
+local pictureStep
+
+--- Schedules the next step; there is never more than one.
+local function loadPictures(ms)
+    if pictures.waiting then return end
+    pictures.waiting = true
+    CR.After(ms, function()
+        pictures.waiting = false
+        CR.Guard("load portraits", pictureStep)
+    end)
+end
+
+--- Draws what the last step loaded, then loads the next picture that is missing.
+function pictureStep()
+    if not UI.win then return end
+    if pictures.loading then pictures.ready[pictures.loading] = true end
+    pictures.loading = nil
+    for _, p in ipairs(allPortraits()) do
+        drawPortrait(p)
+        if p.picture ~= p.shown and not pictures.loading then
+            T.Image(UI.h.pictures, p.picture, 1)
+            pictures.loading = p.picture
+        end
+    end
+    if pictures.loading then loadPictures(PICTURE_STEP_MS) end
+end
+
+--- Gives a portrait the picture that fits the companion's mood (T.Mood): dead, in love,
+--- pleased, annoyed or neutral.
 local function setPortrait(p, c)
     if not p then return end
-    local mood = T.Mood(c)
-    local picture = T.PortraitFor(p.comp.id, mood)
-    if picture ~= p.shown then
-        pcall(function() p.cell:RemoveAllChildren() end)
-        p.img = T.Image(p.cell, picture, p.size)
-        p.shown = picture
-    end
-    p.mood = mood
+    p.picture = T.PortraitFor(p.comp.id, T.Mood(c))
     -- a dead companion's picture says so by itself; one who left alive is faded
-    local faded = c and c.lost and not c.dead
-    T.SetProp(p.img, "Tint", faded and T.PortraitTint.lost or T.PortraitTint.normal)
+    p.faded = c and c.lost and not c.dead
+    drawPortrait(p)
+    if p.picture ~= p.shown then loadPictures(PICTURE_WAIT_MS) end
 end
 
---- A companion picture in `cell`, neutral until the first snapshot arrives.
+--- A companion picture in `cell`. The refresh that follows chooses it (setPortrait);
+--- empty space keeps its place until it is there.
 local function addPortrait(cell, comp, size)
-    local p = { cell = cell, comp = comp, size = size }
-    setPortrait(p, nil)
-    return p
+    pcall(function() cell:AddDummy(size, size) end)
+    return { cell = cell, comp = comp, size = size }
 end
+
+-- -----------------------------------------------------------------------------
+-- Window
+-- -----------------------------------------------------------------------------
 
 --- (Re)builds the companion list. With portraits each entry is a table row, so a
 --- picture that fails to load leaves an empty cell instead of breaking the layout.
@@ -673,6 +734,11 @@ local function buildWindow()
     h.tabCamp = h.tabs:AddTabItem("Tonight at camp###crTabCamp")
     h.tabWarn = h.tabs:AddTabItem("Before you move on###crTabWarn")
     h.tabOptions = h.tabs:AddTabItem("Options###crTabOptions")
+
+    -- keeps every loaded picture and is never drawn itself (see "Portraits")
+    h.pictures = win:AddGroup("##crPictures")
+    T.Show(h.pictures, false)
+    pictures.ready, pictures.loading = {}, nil
 
     -- Companions: the list on the left, the selected companion on the right
     local s = T.Scale()

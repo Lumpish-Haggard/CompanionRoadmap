@@ -132,6 +132,16 @@ Mock.Textures = {}
 -- from the names the mod declares in UI/Theme.lua (T.GameIcons); build_data.py checks
 -- those names against the game's icon atlases.
 Mock.Icons = {}
+-- What happens to textures, in order: { event, name, at (ms) }. The extender
+-- (IMGUITextureLoader in IMGUI.cpp) uploads a texture as soon as its first image is
+-- added, drawn or not, and unloads it a few frames after its last image is destroyed.
+-- Events: "font" (LoadFont: the font texture is rebuilt in the next frame), "load",
+-- "draw" (an image was added where it shows) and "unload".
+Mock.TextureLog = {}
+local textureImages = {}      -- texture or icon -> number of live images
+local function logTexture(event, name)
+    table.insert(Mock.TextureLog, { event = event, name = name, at = Host:now() })
+end
 -- Localisation handles -> text, for Ext.Loca.GetTranslatedString
 Mock.Loca = {}
 
@@ -165,6 +175,7 @@ local CLASSES = {
     BulletText = { base = "StyledRenderable" },
     SeparatorText = { base = "StyledRenderable" },
     Spacing = { base = "StyledRenderable" },
+    Dummy = { base = "StyledRenderable", props = { "Width", "Height" } },
     NewLine = { base = "StyledRenderable" },
     Separator = { base = "StyledRenderable" },
     Selectable = { base = "StyledRenderable", props = { "Size", "Flags", "Selected" }, flags = { FLAGS.Selectable } },
@@ -193,10 +204,10 @@ local ADD_TYPES = {
     AddBulletText = "BulletText", AddSeparatorText = "SeparatorText", AddSpacing = "Spacing",
     AddNewLine = "NewLine", AddSeparator = "Separator", AddCheckbox = "Checkbox", AddCombo = "Combo",
     AddProgressBar = "ProgressBar", AddTabItem = "TabItem", AddTable = "Table", AddRow = "TableRow",
-    AddCell = "TableCell", AddPopup = "Popup", AddImage = "Image", AddSliderInt = "SliderInt",
+    AddCell = "TableCell", AddPopup = "Popup", AddImage = "Image", AddSliderInt = "SliderInt", AddDummy = "Dummy",
 }
 -- element types created without a label argument
-local NO_LABEL = set { "Spacing", "NewLine", "Separator", "ProgressBar", "TableRow", "TableCell", "Image" }
+local NO_LABEL = set { "Spacing", "NewLine", "Separator", "ProgressBar", "TableRow", "TableCell", "Image", "Dummy" }
 local INTERACTIVE = set { "Button", "Checkbox", "Selectable", "Tree", "CollapsingHeader", "TabItem", "Combo",
     "ChildWindow", "TabBar", "Table", "Popup", "SliderInt" }
 
@@ -265,8 +276,23 @@ local function newElement(typ, label, parent)
     return e
 end
 
+--- Nothing above it is hidden, so the extender draws it.
+local function isShown(e)
+    while e do
+        if e.__values.Visible == false then return false end
+        e = rawget(e, "__parent")
+    end
+    return true
+end
+
 local function destroy(e)
+    if e.__destroyed then return end
     e.__destroyed = true
+    if e.__type == "Image" then
+        local name = e.__values.ImageData.Icon or e.__values.ImageData.TextureResource
+        textureImages[name] = textureImages[name] - 1
+        if textureImages[name] == 0 then logTexture("unload", name) end
+    end
     for _, c in ipairs(e.__children) do destroy(c) end
     local tip = rawget(e, "__tooltip")
     if tip then destroy(tip) end
@@ -391,6 +417,9 @@ local function method(e, name)
                 end
                 if a ~= nil and (type(a) ~= "table" or #a ~= 2) then fail("AddImage: size must be {w,h}", 2) end
             end
+            if addType == "Dummy" and (type(label) ~= "number" or type(a) ~= "number") then
+                fail("AddDummy: width and height must be numbers", 2)
+            end
             local child = newElement(addType, needsLabel and label or "", self)
             if addType == "Image" then
                 child.__values.ImageData = { Size = a or { 0, 0 } }
@@ -400,7 +429,11 @@ local function method(e, name)
                     child.__values.ImageData.TextureResource = label
                 end
                 child.__values.Tint = { 1, 1, 1, 1 }
+                textureImages[label] = (textureImages[label] or 0) + 1
+                if textureImages[label] == 1 then logTexture("load", label) end
+                if isShown(child) then logTexture("draw", label) end
             end
+            if addType == "Dummy" then child.__values.Width, child.__values.Height = label, a end
             if addType == "Checkbox" then child.__values.Checked = a and true or false end
             if addType == "ProgressBar" then child.__values.Value = 0 end
             if addType == "Combo" then child.__values.Options = {} child.__values.SelectedIndex = 0 end
@@ -630,6 +663,7 @@ Ext.IMGUI = {
         if BUILTIN_FONTS[name] then error("LoadFont: refusing to replace the built-in font " .. name, 2) end
         if type(path) ~= "string" or type(size) ~= "number" or size <= 0 then error("LoadFont: bad path or size", 2) end
         Mock.Fonts[name] = { path = path, size = size }
+        logTexture("font", name)
         return true
     end,
 }
